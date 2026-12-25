@@ -1,7 +1,4 @@
-from .analysis import (
-    MISTAKES_SYSTEM_PROMPT,
-    QUALITY_SYSTEM_PROMPT,
-)
+from .analysis import MISTAKES_SYSTEM_PROMPT
 from .generation import GENERATION_SYSTEM_PROMPT
 from .intent_council import INTENT_AGGREGATOR_SYSTEM_PROMPT, INTENT_JUDGE_SYSTEM_PROMPT
 from .quality_council import (
@@ -18,7 +15,6 @@ from .satisfaction_council import (
 
 __all__ = [
     "GENERATION_SYSTEM_PROMPT",
-    "QUALITY_SYSTEM_PROMPT",
     "MISTAKES_SYSTEM_PROMPT",
     "INTENT_JUDGE_SYSTEM_PROMPT",
     "INTENT_AGGREGATOR_SYSTEM_PROMPT",

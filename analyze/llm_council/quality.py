@@ -1,4 +1,3 @@
-﻿
 import asyncio
 import json
 from typing import Dict, List, Literal
@@ -14,7 +13,6 @@ from shared.prompts import (
 
 from .common import AllowedMistake
 from .engine import CouncilEngineAsync
-
 
 QualityReviewer = Literal[
     "correctness",
@@ -129,4 +127,3 @@ class AgentQualityCouncilAsync:
             agent_mistakes=merged_mistakes,
             evidence=normalized_evidence,
         )
-

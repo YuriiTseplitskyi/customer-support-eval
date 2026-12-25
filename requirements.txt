@@ -1,4 +1,4 @@
-python-dotenv>=1.0.1
-pydantic>=2.6.0
-tenacity>=8.2.3
-openai>=1.0.0
+openai==3.76.1
+pydantic==2.14.4
+python-dotenv==1.2.4
+tenacity==9.2.1

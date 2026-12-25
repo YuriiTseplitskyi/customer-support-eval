@@ -1,11 +1,10 @@
 services:
-  analyzer:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    env_file: .env
-    image: chat-evaluator
-    command: ["python", "-m", "analyze.run"]
+  app:
+    build: .
+    image: customer-support-eval
+    env_file:
+      - path: .env
+        required: false
     volumes:
       - ./datasets:/app/datasets
       - ./results:/app/results

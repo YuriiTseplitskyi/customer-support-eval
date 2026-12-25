@@ -1,120 +1,67 @@
+"""Score dialogues with the LLM councils. Needs OPENAI_API_KEY; every dialogue costs 13 API calls."""
+
 import argparse
 import asyncio
 import json
 import os
 import random
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, TextIO, Tuple
 
 from dotenv import load_dotenv
+from openai import AuthenticationError, NotFoundError, PermissionDeniedError
 
-try:
-    from analyze.llm_council import ChatEvaluatorAsync
-except ModuleNotFoundError:
-    from llm_council import ChatEvaluatorAsync  # type: ignore
+from analyze.dataset import dialogue_hash, extract_turns, load_dataset, record_label
+from analyze.llm_council import ChatEvaluatorAsync, CouncilEngineAsync
+
+# A wrong key or model fails the same way for every dialogue, so the run stops at once.
+FATAL_API_ERRORS = (AuthenticationError, PermissionDeniedError, NotFoundError)
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run LLM-council analysis for dataset files.")
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Score support dialogues with LLM councils.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dataset", type=Path, help="One dataset file (.json or .jsonl).")
+    source.add_argument("--all-datasets", action="store_true", help="All files in ./datasets.")
     parser.add_argument(
-        "--dataset",
-        help="Path to one dataset file (.json or .jsonl). If omitted, analyzes all datasets in ./datasets.",
+        "--chat-index", type=int, help="Score one dialogue by 0-based index (needs --dataset)."
     )
-    parser.add_argument(
-        "--all-datasets",
-        action="store_true",
-        help="Analyze all files from ./datasets.",
-    )
-    parser.add_argument(
-        "--chat-index",
-        type=int,
-        default=None,
-        help="Analyze only one chat by 0-based index (valid only with --dataset).",
-    )
-    parser.add_argument(
-        "--limit",
-        type=int,
-        default=None,
-        help="Maximum number of chats to analyze per dataset.",
-    )
+    parser.add_argument("--limit", type=int, help="Maximum number of dialogues per dataset.")
     parser.add_argument(
         "--random-sample",
         type=int,
         nargs="?",
         const=10,
-        default=None,
-        help="Analyze a random sample of chats per dataset. If passed without value, uses 10.",
+        help="Score a random sample of dialogues per dataset (10 if no size is given).",
     )
+    parser.add_argument("--output", type=Path, default=Path("results/analysis_results.jsonl"))
     parser.add_argument(
-        "--output",
-        default="results/analysis_results.jsonl",
-        help="Output JSONL file path.",
+        "--overwrite", action="store_true", help="Replace the output file instead of appending."
     )
-    parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="Overwrite output file instead of appending.",
-    )
-    parser.add_argument(
-        "--model",
-        default=os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
-        help="OpenAI model name.",
-    )
-    parser.add_argument(
-        "--strict",
-        action="store_true",
-        help="Fail if any record cannot be analyzed.",
-    )
-    return parser.parse_args()
+    parser.add_argument("--model", default=os.environ.get("OPENAI_MODEL") or "gpt-4o-mini")
+    parser.add_argument("--strict", action="store_true", help="Exit with 1 if any dialogue failed.")
+    args = parser.parse_args(argv)
+
+    if args.chat_index is not None:
+        if args.all_datasets:
+            parser.error("--chat-index requires --dataset")
+        if args.random_sample is not None or args.limit is not None:
+            parser.error("--chat-index cannot be combined with --random-sample or --limit")
+    if args.limit is not None and args.random_sample is not None:
+        parser.error("--limit cannot be combined with --random-sample")
+    for flag, value in (("--limit", args.limit), ("--random-sample", args.random_sample)):
+        if value is not None and value <= 0:
+            parser.error(f"{flag} must be greater than 0")
+    if args.dataset and not args.dataset.is_file():
+        parser.error(f"dataset file not found: {args.dataset}")
+    return args
 
 
 def list_dataset_files(data_dir: Path) -> List[Path]:
     files = list(data_dir.glob("*.json")) + list(data_dir.glob("*.jsonl"))
     return sorted(files, key=lambda path: path.name.lower())
-
-
-def load_dataset(path: Path) -> List[Dict[str, Any]]:
-    if path.suffix.lower() == ".jsonl":
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(data, dict):
-        return [data]
-    if isinstance(data, list):
-        return data
-    raise ValueError(f"Unsupported JSON format in {path}")
-
-
-def normalize_role(role: str) -> str:
-    value = (role or "").strip().upper()
-    if value in {"CLIENT", "CUSTOMER", "USER"}:
-        return "CLIENT"
-    if value in {"AGENT", "ASSISTANT", "SUPPORT"}:
-        return "AGENT"
-    return value
-
-
-def extract_turns(record: Dict[str, Any]) -> List[Dict[str, str]]:
-    raw_turns = record.get("turns")
-    if not isinstance(raw_turns, list):
-        raw_turns = record.get("messages")
-    if not isinstance(raw_turns, list):
-        return []
-
-    turns: List[Dict[str, str]] = []
-    for item in raw_turns:
-        if not isinstance(item, dict):
-            continue
-        role = normalize_role(str(item.get("role", "")))
-        text = str(item.get("text", "")).strip()
-        if role not in {"CLIENT", "AGENT"} or not text:
-            continue
-        turns.append({"role": role, "text": text})
-    return turns
-
-
-def record_label(record: Dict[str, Any], index: int) -> str:
-    return str(record.get("id") or record.get("dialogue_id") or f"row-{index}")
 
 
 def summarize_result(result: Dict[str, Any], label: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -124,6 +71,7 @@ def summarize_result(result: Dict[str, Any], label: str) -> Tuple[Dict[str, Any]
         "intent": result["intent"]["intent"],
         "quality_score": result["quality"]["quality_score"],
         "satisfaction": result["satisfaction"]["satisfaction"],
+        "hidden_unsat_signals": result["satisfaction"]["hidden_unsat_signals"],
         "mistakes": ", ".join(mistakes) if mistakes else "-",
     }
     reasons = {
@@ -135,139 +83,95 @@ def summarize_result(result: Dict[str, Any], label: str) -> Tuple[Dict[str, Any]
     return summary, reasons
 
 
-def build_output_record(dataset_name: str, mode: str, summary: Dict[str, Any], reasons: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "dataset": dataset_name,
-        "mode": mode,
-        **summary,
-        "reasons": reasons,
-    }
-
-
 async def analyze_dataset(
     evaluator: ChatEvaluatorAsync,
     dataset_path: Path,
-    chat_index: int | None,
-    limit: int | None,
-    random_sample: int | None,
-) -> Tuple[List[Dict[str, Any]], List[str]]:
+    out: TextIO,
+    chat_index: int | None = None,
+    limit: int | None = None,
+    random_sample: int | None = None,
+) -> Tuple[int, List[str]]:
+    """Score one dataset. Each result is written as soon as it is ready, so a crash keeps the rest."""
     dataset = load_dataset(dataset_path)
-    records: List[Dict[str, Any]] = []
-    errors: List[str] = []
+    indexes = list(range(len(dataset)))
+    mode = "dataset_cli"
     if chat_index is not None:
-        mode = "single_cli"
+        if not 0 <= chat_index < len(dataset):
+            return 0, [f"{dataset_path.name}: --chat-index {chat_index} is outside 0..{len(dataset) - 1}"]
+        indexes, mode = [chat_index], "single_cli"
     elif random_sample is not None:
+        indexes = sorted(random.sample(indexes, min(random_sample, len(indexes))))
         mode = "random_sample_cli"
-    else:
-        mode = "dataset_cli"
+    elif limit is not None:
+        indexes = indexes[:limit]
 
-    if chat_index is not None and (chat_index < 0 or chat_index >= len(dataset)):
-        errors.append(f"{dataset_path.name}: chat-index {chat_index} is out of range [0, {len(dataset)-1}]")
-        return records, errors
-
-    sampled_indexes: set[int] | None = None
-    if random_sample is not None:
-        population = len(dataset)
-        k = min(random_sample, population)
-        sampled_indexes = set(random.sample(range(population), k))
-
-    analyzed_count = 0
-    for idx, record in enumerate(dataset):
-        if chat_index is not None and idx != chat_index:
-            continue
-        if sampled_indexes is not None and idx not in sampled_indexes:
-            continue
-        if limit is not None and analyzed_count >= limit:
-            break
-
-        label = record_label(record, idx)
-        turns = extract_turns(record)
+    analyzed = 0
+    errors: List[str] = []
+    for idx in indexes:
+        label = record_label(dataset[idx], idx)
+        turns = extract_turns(dataset[idx])
         if not turns:
             errors.append(f"{dataset_path.name}:{label}: no valid turns")
             continue
-
         try:
             result = await evaluator.evaluate_async(turns)
-            summary, reasons = summarize_result(result, label)
-            records.append(build_output_record(dataset_path.name, mode, summary, reasons))
-            analyzed_count += 1
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{dataset_path.name}:{label}: {exc}")
+        except FATAL_API_ERRORS:
+            raise
+        except Exception as exc:  # one bad dialogue must not stop the run; it is reported at the end
+            errors.append(f"{dataset_path.name}:{label}: {type(exc).__name__}: {exc}")
+            continue
+        summary, reasons = summarize_result(result, label)
+        row = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "dataset": dataset_path.name,
+            "mode": mode,
+            "dialogue_hash": dialogue_hash(turns),
+            **summary,
+            "reasons": reasons,
+        }
+        out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        out.flush()
+        analyzed += 1
+    return analyzed, errors
 
-    return records, errors
 
+async def run(args: argparse.Namespace, evaluator: ChatEvaluatorAsync) -> int:
+    paths = [args.dataset] if args.dataset else list_dataset_files(Path("datasets"))
+    if not paths:
+        print("No dataset files in ./datasets.", file=sys.stderr)
+        return 1
 
-async def main() -> None:
-    load_dotenv()
-    args = parse_args()
-
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("Set OPENAI_API_KEY in .env or environment variables.")
-
-    if args.chat_index is not None and args.dataset is None:
-        raise ValueError("--chat-index requires --dataset.")
-    if args.chat_index is not None and args.all_datasets:
-        raise ValueError("--chat-index cannot be used with --all-datasets.")
-    if args.chat_index is not None and args.random_sample is not None:
-        raise ValueError("--chat-index cannot be used with --random-sample.")
-    if args.limit is not None and args.random_sample is not None:
-        raise ValueError("--limit cannot be used with --random-sample.")
-    if args.random_sample is not None and args.random_sample <= 0:
-        raise ValueError("--random-sample must be > 0.")
-
-    data_dir = Path("datasets")
-    dataset_paths: List[Path]
-    if args.dataset:
-        dataset_paths = [Path(args.dataset)]
-    elif args.all_datasets:
-        dataset_paths = list_dataset_files(data_dir)
-    else:
-        dataset_paths = list_dataset_files(data_dir)
-
-    if not dataset_paths:
-        raise RuntimeError("No dataset files found. Provide --dataset or place files in ./datasets.")
-
-    missing = [str(path) for path in dataset_paths if not path.exists()]
-    if missing:
-        raise FileNotFoundError(f"Dataset file(s) not found: {missing}")
-
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    if args.overwrite:
-        output_path.write_text("", encoding="utf-8")
-
-    evaluator = ChatEvaluatorAsync(api_key=api_key, model_name=args.model)
-
-    all_records: List[Dict[str, Any]] = []
+    total = 0
     all_errors: List[str] = []
-    for path in dataset_paths:
-        records, errors = await analyze_dataset(
-            evaluator=evaluator,
-            dataset_path=path,
-            chat_index=args.chat_index,
-            limit=args.limit,
-            random_sample=args.random_sample,
-        )
-        all_records.extend(records)
-        all_errors.extend(errors)
-        print(f"[DATASET] {path.name}: analyzed={len(records)} errors={len(errors)}")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("w" if args.overwrite else "a", encoding="utf-8", newline="\n") as out:
+        for path in paths:
+            try:
+                analyzed, errors = await analyze_dataset(
+                    evaluator, path, out, args.chat_index, args.limit, args.random_sample
+                )
+            except FATAL_API_ERRORS as exc:
+                print(f"Stopped: {exc}\nResults so far are in {args.output}.", file=sys.stderr)
+                return 1
+            total += analyzed
+            all_errors.extend(errors)
+            print(f"[DATASET] {path.name}: analyzed={analyzed} errors={len(errors)}")
 
-    if all_records:
-        with output_path.open("a", encoding="utf-8") as file:
-            for record in all_records:
-                file.write(json.dumps(record, ensure_ascii=False) + "\n")
+    print(f"[DONE] analyzed={total} errors={len(all_errors)} output={args.output}")
+    for err in all_errors:
+        print(f"- {err}")
+    return 1 if all_errors and (args.strict or total == 0) else 0
 
-    print(f"[DONE] analyzed={len(all_records)} errors={len(all_errors)} output={output_path}")
-    if all_errors:
-        print("[ERRORS]")
-        for err in all_errors:
-            print(f"- {err}")
 
-    if args.strict and all_errors:
-        raise RuntimeError(f"Strict mode failed: {len(all_errors)} record(s) had errors.")
+def main(argv: Sequence[str] | None = None) -> int:
+    load_dotenv()
+    args = parse_args(argv)
+    if not os.environ.get("OPENAI_API_KEY"):
+        print("Set OPENAI_API_KEY in .env or in the environment.", file=sys.stderr)
+        return 2
+    evaluator = ChatEvaluatorAsync(CouncilEngineAsync(model_name=args.model))
+    return asyncio.run(run(args, evaluator))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    raise SystemExit(main())
