@@ -120,6 +120,8 @@ The tests use an offline stand-in for the model (`tests/fakes.py`) that returns 
 ## Data
 
 All dialogues are synthetic, written by `gpt-4o-mini`; there are no real customers in them.
+The 495 dialogues are also on Hugging Face:
+[Gepe55o/customer-support-dialogues](https://huggingface.co/datasets/Gepe55o/customer-support-dialogues).
 
 | File | What it is |
 |---|---|
