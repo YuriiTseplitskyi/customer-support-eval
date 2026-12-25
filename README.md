@@ -4,7 +4,7 @@ Can a council of LLM judges tell how well a support agent did, and does it agree
 the dialogue? This project generates synthetic support dialogues with a known ground truth, scores them with
 LLM councils, and compares the two.
 
-Solo project, started for the INT20H 2026 hackathon.
+Solo project, 2026.
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,8 @@ flowchart LR
 
 ## Result
 
-One run with `gpt-4o-mini` on 2026-02-28, **n = 10** dialogues. This is a worked example, not a benchmark.
+One run on 2026-02-28, **n = 10** dialogues. This is a worked example, not a benchmark. The results file does not
+record the model; the default is `gpt-4o-mini`.
 "Constant answer" is what you get by always giving the same label.
 
 | Field | Metric | Council | Constant answer |
