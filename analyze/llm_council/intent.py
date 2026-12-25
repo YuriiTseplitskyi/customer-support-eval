@@ -1,4 +1,3 @@
-﻿
 import asyncio
 import json
 from typing import Dict, List, Literal
@@ -81,4 +80,3 @@ class IntentCouncilAsync:
             judge_votes=votes,
             judge_reasons=reasons,
         )
-

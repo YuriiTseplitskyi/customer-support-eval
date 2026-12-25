@@ -1,27 +1,43 @@
-
-import asyncio
 from typing import Type, TypeVar
 
-from openai import OpenAI
-from pydantic import BaseModel
-from tenacity import retry, stop_after_attempt, wait_fixed
+from openai import AsyncOpenAI
+from pydantic import BaseModel, ValidationError
+from tenacity import retry, retry_if_exception_type, stop_after_attempt
 
 StructuredModelT = TypeVar("StructuredModelT", bound=BaseModel)
 
 
+class EmptyModelOutput(ValueError):
+    """The reply holds neither a parsed payload nor a refusal."""
+
+
+class ModelRefusal(RuntimeError):
+    """The model declined to answer; asking again would only cost another call."""
+
+
 class CouncilEngineAsync:
-    def __init__(self, api_key: str, model_name: str = "gpt-4o-mini"):
-        self.client = OpenAI(api_key=api_key)
+    """Structured-output calls to the OpenAI API.
+
+    Two retry layers with separate jobs: the SDK retries network errors, rate limits and
+    server errors with back-off, and tenacity repeats a call whose answer does not fit the schema.
+    """
+
+    def __init__(self, model_name: str = "gpt-4o-mini", client: AsyncOpenAI | None = None):
+        self.client = client or AsyncOpenAI(max_retries=5)
         self.model_name = model_name
 
-    @retry(wait=wait_fixed(2), stop=stop_after_attempt(3))
-    def generate_structured_sync(
+    @retry(
+        retry=retry_if_exception_type((ValidationError, EmptyModelOutput)),
+        stop=stop_after_attempt(3),
+        reraise=True,
+    )
+    async def generate_structured(
         self,
         prompt: str,
         response_model: Type[StructuredModelT],
         max_output_tokens: int = 450,
     ) -> StructuredModelT:
-        completion = self.client.beta.chat.completions.parse(
+        completion = await self.client.chat.completions.parse(
             model=self.model_name,
             messages=[
                 {"role": "system", "content": "Return only the requested output."},
@@ -31,30 +47,9 @@ class CouncilEngineAsync:
             temperature=0.0,
             max_tokens=max_output_tokens,
         )
-
         message = completion.choices[0].message
-        if getattr(message, "refusal", None):
-            raise ValueError(f"Model refusal: {message.refusal}")
-
-        if getattr(message, "parsed", None) is None:
-            raise ValueError("Structured output parsing failed: empty parsed payload.")
-
-        parsed = message.parsed
-        if isinstance(parsed, response_model):
-            return parsed
-        if hasattr(parsed, "model_dump"):
-            payload = parsed.model_dump()
-        else:
-            payload = parsed
-        return response_model.model_validate(payload)
-
-    async def generate_structured(
-        self,
-        prompt: str,
-        response_model: Type[StructuredModelT],
-        max_output_tokens: int = 450,
-    ) -> StructuredModelT:
-        return await asyncio.to_thread(
-            self.generate_structured_sync, prompt, response_model, max_output_tokens
-        )
-
+        if message.refusal:
+            raise ModelRefusal(message.refusal)
+        if message.parsed is None:
+            raise EmptyModelOutput("the reply holds no parsed payload")
+        return message.parsed

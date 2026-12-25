@@ -1,17 +1,21 @@
-# Ignore generated data by default
-*.json
-*.jsonl
 __pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
 .env
-*.pdf
-DOCUMENTATION.md
-FUNCTIONALITY.md
-datasets/
-results/
+.idea/
+.vscode/
 
-# Keep baseline dataset/manifests so analyze works out-of-the-box
-!datasets/
+# Generated data stays local; only the bundled files are kept in the repository
+datasets/*
+results/*
 !datasets/dataset_openai_500.jsonl
-!results/
+!datasets/sample_10.jsonl
+!results/analysis/
+results/analysis/*
+!results/analysis/sample_10.jsonl
 !results/generation/
+results/generation/*
 !results/generation/manifest_openai_500.json

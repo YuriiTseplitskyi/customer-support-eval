@@ -1,4 +1,3 @@
-﻿
 from typing import List, Literal
 
 from pydantic import BaseModel
@@ -24,4 +23,3 @@ def normalize_chat(turns: List[ChatTurn]) -> str:
         text = (t.text or "").strip().replace("\r\n", "\n").replace("\r", "\n")
         lines.append(f"[{i}] {t.role}: {text}")
     return "\n".join(lines)
-

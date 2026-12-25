@@ -1,4 +1,3 @@
-﻿
 import asyncio
 import json
 from typing import List, Literal
@@ -72,4 +71,3 @@ class CustomerSatisfactionCouncilAsync:
         return await self.engine.generate_structured(
             agg_prompt, SatisfactionFinalOutput, max_output_tokens=700
         )
-
